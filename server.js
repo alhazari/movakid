@@ -22,6 +22,7 @@ if (!['gemini', 'anthropic'].includes(PROVIDER)) {
   console.error('PROVIDER mesti "gemini" atau "anthropic"');
   process.exit(1);
 }
+let useThinking = true;                          // dimatikan automatik jika model menolak THINKING_LEVEL
 const KEY = PROVIDER === 'gemini' ? GEMINI_API_KEY : ANTHROPIC_API_KEY;
 if (!KEY) {
   console.error(PROVIDER === 'gemini' ? 'GEMINI_API_KEY belum ditetapkan' : 'ANTHROPIC_API_KEY belum ditetapkan');
@@ -44,8 +45,10 @@ app.set('trust proxy', 1);                       // Render berada di belakang pr
 app.use(cors({ origin: ALLOWED_ORIGINS === '*' ? true : ALLOWED_ORIGINS.split(',').map(s => s.trim()) }));
 app.use(express.json({ limit: '20kb' }));
 
-const perMinute = rateLimit({ windowMs: 60_000, max: 6, standardHeaders: true, legacyHeaders: false });
-const perDay = rateLimit({ windowMs: 24 * 60 * 60_000, max: 40, standardHeaders: true, legacyHeaders: false });
+const perMinute = rateLimit({ windowMs: 60_000, max: 6, standardHeaders: true, legacyHeaders: false,
+  message: { error: 'had pelayan dicapai: maksimum 6 permintaan seminit, tunggu 1 minit' } });
+const perDay = rateLimit({ windowMs: 24 * 60 * 60_000, max: 40, standardHeaders: true, legacyHeaders: false,
+  message: { error: 'had pelayan dicapai: maksimum 40 permintaan sehari' } });
 
 const num = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : null);
 
@@ -84,7 +87,7 @@ async function generateOnce(userText, signal) {
       contents: [{ role: 'user', parts: [{ text: userText }] }],
       generationConfig: { maxOutputTokens: 2048 }
     };
-    if (THINKING_LEVEL) body.generationConfig.thinkingConfig = { thinkingLevel: THINKING_LEVEL };
+    if (THINKING_LEVEL && useThinking) body.generationConfig.thinkingConfig = { thinkingLevel: THINKING_LEVEL };
     r = await fetch(`${GEMINI_BASE}/models/${encodeURIComponent(MODEL)}:generateContent`, {
       method: 'POST', signal,
       headers: { 'x-goog-api-key': KEY, 'content-type': 'application/json' },
@@ -112,6 +115,12 @@ async function generate(userText, signal) {
     try {
       return await generateOnce(userText, signal);
     } catch (e) {
+      if (PROVIDER === 'gemini' && e instanceof UpstreamError && e.status === 400 && THINKING_LEVEL && useThinking && /think/i.test(e.detail)) {
+        useThinking = false;
+        console.warn('Model menolak THINKING_LEVEL - cuba semula tanpa tetapan itu');
+        attempt--;
+        continue;
+      }
       const retryable = e instanceof UpstreamError && (e.status === 503 || e.status === 500);
       if (!retryable || attempt >= 2 || signal.aborted) throw e;
       console.warn('Ralat sementara', e.status, '- cuba semula');
@@ -160,7 +169,7 @@ app.post('/report', perMinute, perDay, async (req, res) => {
   } catch (e) {
     if (e instanceof UpstreamError) {
       console.error('Ralat penyedia AI', e.status, e.detail);
-      return res.status(e.status === 429 ? 429 : 502).json({ error: e.status === 429 ? 'had penyedia AI dicapai' : 'penyedia AI gagal' });
+      return res.status(e.status === 429 ? 429 : 502).json({ error: e.status === 429 ? 'kuota Gemini dicapai (peringkat percuma), cuba lagi kemudian' : 'penyedia AI gagal' });
     }
     console.error('Ralat:', e.message);
     res.status(504).json({ error: 'masa tamat atau ralat sambungan' });
