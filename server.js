@@ -37,7 +37,7 @@ Peraturan:
 4. Jika suhu purata >= 29 C atau kelembapan purata >= 75 %, nyatakan sebagai pemerhatian persekitaran dan beri cadangan umum (minum air, ruang berangin).
 5. Sebut bahawa sensor DHT11 kurang tepat (lebih kurang +-2 C dan +-5 %).
 6. Format: "Ringkasan" (2-3 ayat), "Pemerhatian" (3 poin), "Cadangan umum" (1-2 poin).
-7. Akhiri dengan: "Laporan ini dijana AI daripada data kerusi dan bukan nasihat perubatan. Rujuk jurupulih fisioterapi."`;
+7. Akhiri dengan: "Laporan ini dijana AI daripada data kerusi Movakid dan bukan nasihat dari pakar perubatan. Sila rujuk Pakar / fisioterapi."`;
 
 const app = express();
 app.set('trust proxy', 1);                       // Render berada di belakang proksi
