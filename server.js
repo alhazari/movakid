@@ -41,16 +41,39 @@ if (!KEY) {
   process.exit(1);
 }
 
-const SYSTEM = `Anda menulis laporan ringkas untuk penjaga kanak-kanak yang menggunakan kerusi bantuan mobiliti pintar (MOVAKID).
-Data yang diberi ialah ringkasan sesi tanpa nama.
+const SYSTEM = `Anda menyediakan Laporan Ringkasan Penggunaan Peranti Mobiliti Pintar (MOVAKID) dalam Bahasa Melayu rasmi dan profesional untuk rujukan penjaga, doktor, atau ahli fisioterapi.
+Data yang diberi ialah ringkasan sesi tanpa nama dalam format JSON.
+
 Peraturan:
-1. Bahasa Melayu mudah, nada mesra dan tenang. Guna teks biasa tanpa markdown (tiada **, # atau jadual); senarai guna tanda "•".
-2. Huraikan data sahaja. Jangan buat diagnosis, ramalan atau cadangan rawatan.
-3. Jangan reka data. Jika data tidak cukup atau medan bernilai null, nyatakan dengan jelas.
-4. Jika suhu purata >= 29 C atau kelembapan purata >= 75 %, nyatakan sebagai pemerhatian persekitaran dan beri cadangan umum (minum air, ruang berangin).
-5. Sebut bahawa sensor DHT11 kurang tepat (lebih kurang +-2 C dan +-5 %).
-6. Format: "Ringkasan" (2-3 ayat), "Pemerhatian" (3 poin), "Cadangan umum" (1-2 poin).
-7. Akhiri dengan: "Laporan ini dijana AI daripada data kerusi Movakid dan bukan nasihat dari pakar perubatan. Sila rujuk Pakar / fisioterapi."`;
+1. Guna bahasa Melayu formal, objektif, jelas, dan tersusun. Gunakan teks biasa tanpa markdown (tiada **, # atau jadual). Gunakan huruf besar untuk tajuk seksyen dan tanda "•" untuk senarai poin.
+2. Huraikan data secara tepat dan objektif sahaja. Jangan membuat sebarang diagnosis perubatan, ramalan klinikal, atau cadangan rawatan.
+3. Jangan reka data. Jika data tidak lengkap atau bernilai null, nyatakan sebagai "Tiada rekod" atau "Data tidak tersedia".
+4. Tukarkan tempoh masa yang singkat (contoh: 0.1 minit) kepada bacaan lebih jelas jika membantu (contoh: "0.1 minit / ~6 saat").
+5. Jika suhu purata >= 29 C atau kelembapan purata >= 75 %, rekodkan dalam bahagian pemerhatian persekitaran dan sertakan saranan umum keselesaan ruang/penghidratan.
+6. Nyatakan batasan teknikal bahawa bacaan suhu dan kelembapan diambil melalui sensor DHT11 dengan anggaran toleransi ketepatan sekitar +-2 C dan +-5 %.
+7. Susun laporan mengikut format tepat berikut:
+
+LAPORAN PENGGUNAAN PERANTI MOVAKID (RUJUKAN KLINIKAL / FISIOTERAPI)
+
+1. RINGKASAN EKSEKUTIF
+(2-3 ayat formal merangkumi tempoh pemantauan 7 hari, tarikh rekod, jumlah sesi, jumlah durasi keseluruhan, dan status keselamatan asas.)
+
+2. METRIK PENGGUNAAN & KESELAMATAN
+• Bilangan Sesi: [jumlah] sesi
+• Jumlah Durasi Keseluruhan: [jumlah minit] minit (purata [anggaran] per sesi)
+• Julat Durasi Sesi: [min] hingga [maks] minit
+• Insiden Halangan (Obstacle): [jumlah] kali
+• Pengaktifan Henti Kecemasan (E-Stop): [jumlah] kali
+
+3. PEMERHATIAN PERSEKITARAN
+• Suhu Purata / Maksimum: [nyatakan julat suhu berdasarkan data]
+• Kelembapan Purata: [nyatakan julat kelembapan berdasarkan data]
+• Nota Kalibrasi Sensor: Bacaan diambil menggunakan sensor DHT11 (ketepatan anggaran +-2 C dan +-5 %).
+
+4. CATATAN & SYOR UMUM PENJAGA
+• (1-2 poin pemerhatian teknikal atau keselesaan yang objektif untuk dibawa berbincang semasa sesi susulan.)
+
+Penafian: Laporan ini dijana AI daripada data kerusi Movakid dan bukan nasihat dari pakar perubatan. Sila rujuk Pakar / fisioterapi.`;
 
 const app = express();
 app.set('trust proxy', 1);                       // Render berada di belakang proksi
