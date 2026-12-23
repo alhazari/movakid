@@ -4,6 +4,7 @@
 import express from 'express';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
+import { createHash } from 'node:crypto';
 
 const {
   PROVIDER = 'gemini',                 // 'gemini' atau 'anthropic'
@@ -15,6 +16,9 @@ const {
   ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages',
   APP_TOKEN = '',
   ALLOWED_ORIGINS = '*',
+  RETRIES = '0',                       // bilangan cuba semula untuk ralat 500/503 (0 = tiada; setiap cubaan dikira dalam kuota)
+  CACHE_MINUTES = '30',                // laporan yang sama dipaparkan semula daripada simpanan selama ini (0 = matikan)
+  COOLDOWN_SECONDS = '120',            // selepas ralat 429 daripada penyedia, jangan hubungi penyedia selama ini
   PORT = 3000
 } = process.env;
 
@@ -22,6 +26,13 @@ if (!['gemini', 'anthropic'].includes(PROVIDER)) {
   console.error('PROVIDER mesti "gemini" atau "anthropic"');
   process.exit(1);
 }
+const MAX_RETRIES = Math.max(0, parseInt(RETRIES, 10) || 0);
+const CACHE_MS = Math.max(0, parseFloat(CACHE_MINUTES) || 0) * 60_000;
+const COOLDOWN_MS = Math.max(0, parseInt(COOLDOWN_SECONDS, 10) || 0) * 1000;
+const cache = new Map();                         // kunci data -> { t, report }
+const inflight = new Map();                      // kunci data -> Promise (permintaan serupa berkongsi satu panggilan)
+let upstreamCalls = 0;                           // jumlah panggilan sebenar ke penyedia sejak pelayan bermula
+let cooldownUntil = 0;
 let useThinking = true;                          // dimatikan automatik jika model menolak THINKING_LEVEL
 const KEY = PROVIDER === 'gemini' ? GEMINI_API_KEY : ANTHROPIC_API_KEY;
 if (!KEY) {
@@ -80,6 +91,8 @@ class UpstreamError extends Error {
 
 // Panggil penyedia AI dan pulangkan teks sahaja
 async function generateOnce(userText, signal) {
+  upstreamCalls++;
+  console.log('[penyedia] panggilan #' + upstreamCalls);
   let r;
   if (PROVIDER === 'gemini') {
     const body = {
@@ -122,7 +135,7 @@ async function generate(userText, signal) {
         continue;
       }
       const retryable = e instanceof UpstreamError && (e.status === 503 || e.status === 500);
-      if (!retryable || attempt >= 2 || signal.aborted) throw e;
+      if (!retryable || attempt > MAX_RETRIES || signal.aborted) throw e;
       console.warn('Ralat sementara', e.status, '- cuba semula');
       await new Promise(r => setTimeout(r, 1500));
     }
@@ -131,7 +144,7 @@ async function generate(userText, signal) {
 
 const tokenOk = req => !APP_TOKEN || (req.get('x-app-token') ?? req.query.token) === APP_TOKEN;
 
-app.get('/', (_req, res) => res.send(`MOVAKID report server OK (${PROVIDER}${MODEL ? ', model: ' + MODEL : ', MODEL belum ditetapkan'})`));
+app.get('/', (_req, res) => res.send(`MOVAKID report server OK (${PROVIDER}${MODEL ? ', model: ' + MODEL : ', MODEL belum ditetapkan'}; panggilan ke penyedia sejak bermula: ${upstreamCalls})`));
 
 // Senaraikan model yang boleh digunakan dengan kunci anda (Gemini sahaja)
 app.get('/models', perMinute, async (req, res) => {
@@ -157,12 +170,50 @@ app.post('/report', perMinute, perDay, async (req, res) => {
 
   const data = clean(req.body);
   if (!data.sesi.length) return res.status(400).json({ error: 'tiada data sesi yang sah' });
-
   console.log('[report]', new Date().toISOString(), 'sesi:', data.sesi.length);
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 30_000);
+
+  // 1) Data sama baru-baru ini? Pulangkan laporan tersimpan tanpa memanggil penyedia.
+  const key = createHash('sha256').update(JSON.stringify(data)).digest('hex');
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.t < CACHE_MS) {
+    console.log('[report] daripada simpanan (tiada panggilan ke penyedia)');
+    return res.json({ report: hit.report, cached: true });
+  }
+
+  // 2) Baru-baru ini dapat 429? Jangan hubungi penyedia lagi (setiap percubaan dikira).
+  if (Date.now() < cooldownUntil) {
+    const sisa = Math.ceil((cooldownUntil - Date.now()) / 1000);
+    console.log('[report] dalam tempoh rehat 429, baki', sisa, 's');
+    return res.status(429).json({ error: `kuota Gemini dicapai, cuba lagi selepas ${sisa} saat` });
+  }
+
+  // 3) Permintaan serupa yang sedang diproses berkongsi satu panggilan.
+  //    Kerja ini berjalan walaupun telefon sudah berhenti menunggu; hasilnya disimpan untuk tekanan seterusnya.
+  let work = inflight.get(key);
+  if (!work) {
+    work = (async () => {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 30_000);
+      try {
+        const report = await generate('Data sesi (JSON):\n' + JSON.stringify(data), ctl.signal);
+        if (report && CACHE_MS) {
+          cache.set(key, { t: Date.now(), report });
+          if (cache.size > 50) cache.delete(cache.keys().next().value);
+        }
+        return report;
+      } catch (e) {
+        if (e instanceof UpstreamError && e.status === 429 && COOLDOWN_MS) cooldownUntil = Date.now() + COOLDOWN_MS;
+        throw e;
+      } finally {
+        clearTimeout(timer);
+        inflight.delete(key);
+      }
+    })();
+    inflight.set(key, work);
+  }
+
   try {
-    const report = await generate('Data sesi (JSON):\n' + JSON.stringify(data), ctl.signal);
+    const report = await work;
     if (!report) return res.status(502).json({ error: 'model tidak memulangkan teks' });
     console.log('[report] berjaya,', report.length, 'aksara');
     res.json({ report });
@@ -173,8 +224,6 @@ app.post('/report', perMinute, perDay, async (req, res) => {
     }
     console.error('Ralat:', e.message);
     res.status(504).json({ error: 'masa tamat atau ralat sambungan' });
-  } finally {
-    clearTimeout(timer);
   }
 });
 
