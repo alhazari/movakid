@@ -33,6 +33,7 @@ const cache = new Map();                         // kunci data -> { t, report }
 const inflight = new Map();                      // kunci data -> Promise (permintaan serupa berkongsi satu panggilan)
 let upstreamCalls = 0;                           // jumlah panggilan sebenar ke penyedia sejak pelayan bermula
 let cooldownUntil = 0;
+let lastError = null;                            // ralat terakhir daripada penyedia (untuk diagnosis)
 let useThinking = true;                          // dimatikan automatik jika model menolak THINKING_LEVEL
 const KEY = PROVIDER === 'gemini' ? GEMINI_API_KEY : ANTHROPIC_API_KEY;
 if (!KEY) {
@@ -144,7 +145,7 @@ async function generate(userText, signal) {
 
 const tokenOk = req => !APP_TOKEN || (req.get('x-app-token') ?? req.query.token) === APP_TOKEN;
 
-app.get('/', (_req, res) => res.send(`MOVAKID report server OK (${PROVIDER}${MODEL ? ', model: ' + MODEL : ', MODEL belum ditetapkan'}; panggilan ke penyedia sejak bermula: ${upstreamCalls})`));
+app.get('/', (_req, res) => res.send(`MOVAKID report server OK (${PROVIDER}${MODEL ? ', model: ' + MODEL : ', MODEL belum ditetapkan'}; panggilan ke penyedia sejak bermula: ${upstreamCalls}; ralat terakhir: ${lastError ? lastError.status + ' pada ' + lastError.t.slice(11, 19) + ' UTC' : 'tiada'})`));
 
 // Senaraikan model yang boleh digunakan dengan kunci anda (Gemini sahaja)
 app.get('/models', perMinute, async (req, res) => {
@@ -161,6 +162,45 @@ app.get('/models', perMinute, async (req, res) => {
     res.json({ cadangan_flash: ids.filter(i => /flash/i.test(i)), semua: ids });
   } catch (e) {
     res.status(504).json({ error: e.message });
+  }
+});
+
+// Ujian terus ke penyedia AI: papar status dan mesej ralat sebenar (menggunakan 1 permintaan kuota)
+app.get('/selftest', perMinute, async (req, res) => {
+  if (!tokenOk(req)) return res.status(401).json({ error: 'token tidak sah' });
+  if (!MODEL) return res.status(500).json({ error: 'MODEL belum ditetapkan (lihat /models)' });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20_000);
+  const info = { penyedia: PROVIDER, model: MODEL, thinking: useThinking && THINKING_LEVEL ? THINKING_LEVEL : '(tiada)' };
+  try {
+    const text = await generateOnce('Balas dengan satu perkataan sahaja: OK', ctl.signal);
+    res.json({ ok: !!text, ...info, jawapan: text || '(kosong: model tidak memulangkan teks)' });
+  } catch (e) {
+    if (e instanceof UpstreamError) return res.json({ ok: false, ...info, kod_penyedia: e.status, butiran: e.detail });
+    res.json({ ok: false, ...info, ralat: e.message });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+// Ujian sambungan ke penyedia AI: satu panggilan kecil, memaparkan mesej ralat sebenar jika gagal.
+// Menggunakan 1 permintaan daripada kuota.
+app.get('/test', perMinute, async (req, res) => {
+  if (!tokenOk(req)) return res.status(401).json({ error: 'token tidak sah' });
+  if (!MODEL) return res.status(500).json({ error: 'MODEL belum ditetapkan (lihat /models)' });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20_000);
+  try {
+    const teks = await generate('Balas dengan satu perkataan sahaja: OK', ctl.signal);
+    res.json({ ok: true, penyedia: PROVIDER, model: MODEL, balasan: teks.slice(0, 100) || '(kosong)' });
+  } catch (e) {
+    if (e instanceof UpstreamError) {
+      lastError = { t: new Date().toISOString(), status: e.status };
+      return res.json({ ok: false, penyedia: PROVIDER, model: MODEL, status: e.status, mesej_penyedia: e.detail });
+    }
+    res.json({ ok: false, penyedia: PROVIDER, model: MODEL, ralat: e.message });
+  } finally {
+    clearTimeout(timer);
   }
 });
 
@@ -214,12 +254,13 @@ app.post('/report', perMinute, perDay, async (req, res) => {
 
   try {
     const report = await work;
-    if (!report) return res.status(502).json({ error: 'model tidak memulangkan teks' });
+    if (!report) { lastError = { t: new Date().toISOString(), status: 'balasan kosong' }; return res.status(502).json({ error: 'model tidak memulangkan teks' }); }
     console.log('[report] berjaya,', report.length, 'aksara');
     res.json({ report });
   } catch (e) {
     if (e instanceof UpstreamError) {
       console.error('Ralat penyedia AI', e.status, e.detail);
+      lastError = { t: new Date().toISOString(), status: e.status };
       return res.status(e.status === 429 ? 429 : 502).json({ error: e.status === 429 ? 'kuota Gemini dicapai (peringkat percuma), cuba lagi kemudian' : 'penyedia AI gagal' });
     }
     console.error('Ralat:', e.message);
